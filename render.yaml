@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: proposal-fit-review
+    runtime: docker
+    branch: codex/teacher-review
+    plan: standard
+    envVars:
+      - key: REVIEW_HOSTED
+        value: "1"
+      - key: REVIEW_ACCESS_PASSWORD
+        sync: false
+      - key: NEURAL_DEEP_API_KEY
+        sync: false

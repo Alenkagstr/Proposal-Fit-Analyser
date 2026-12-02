@@ -1,6 +1,6 @@
 """Local Proposal Fit Analyser. Documents stay in memory except temporary parsing files."""
 from __future__ import annotations
-import io, json, os, re, tempfile, time, uuid
+import base64, hmac, io, json, os, re, tempfile, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
@@ -24,6 +24,29 @@ from documents import link_inventory, read_xlsx
 from quote_checks import locate_quote
 from retrieval import HybridRetriever, MODEL as EMBEDDING_MODEL
 from retrieval_match import match_retrieved
+
+
+if os.getenv('REVIEW_HOSTED') == '1':
+    password = os.getenv('REVIEW_ACCESS_PASSWORD', '')
+    if len(password) < 20 or not password.isascii():
+        raise RuntimeError('Set REVIEW_ACCESS_PASSWORD to at least 20 ASCII characters.')
+    expected_auth = b'Basic ' + base64.b64encode(('reviewer:' + password).encode('ascii'))
+
+    @app.middleware('http')
+    async def restrict_review_access(request: Request, call_next):
+        authorization = request.headers.get('authorization', '').encode('latin-1')
+        if not hmac.compare_digest(authorization, expected_auth):
+            return Response(status_code=401, headers={
+                'WWW-Authenticate': 'Basic realm="Proposal Fit Review"',
+                'Cache-Control': 'no-store',
+            })
+        if request.method not in {'GET', 'HEAD', 'OPTIONS'} and request.headers.get('sec-fetch-site') == 'cross-site':
+            return Response(status_code=403)
+        if request.url.path == '/api/ai/connect':
+            return Response(status_code=403)
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
 
 def tokens(text):
