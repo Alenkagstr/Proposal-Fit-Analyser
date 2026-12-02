@@ -22,7 +22,7 @@ STATUSES = core.STATUSES
 from ai_service import CheckedLLM, AIError, safe_error, make_client, DEFAULT_MODEL
 from documents import link_inventory, read_xlsx
 from quote_checks import locate_quote
-from retrieval import HybridRetriever, MODEL as EMBEDDING_MODEL
+from retrieval import HybridRetriever, LexicalRetriever, MODEL as EMBEDDING_MODEL
 from retrieval_match import match_retrieved
 
 
@@ -121,11 +121,13 @@ def analyze(payload, update=lambda s: None):
     update('Извлечение требований и опыта')
     if payload['mode']=='ai':
         llm=CheckedLLM()
-        update('Подготовка локальной модели поиска и эмбеддингов')
+        hosted = os.getenv('REVIEW_HOSTED') == '1'
+        update('Подготовка текстового поиска' if hosted else 'Подготовка локальной модели поиска и эмбеддингов')
         try:
-            retriever=HybridRetriever(texts)
+            retriever=LexicalRetriever(texts) if hosted else HybridRetriever(texts)
         except Exception:
-            raise AIError('Не удалось подготовить локальную embedding-модель. Выполните python retrieval.py --prepare через Python проекта. При первой загрузке нужен доступ к Hugging Face; после загрузки модель работает локально.') from None
+            message = 'Не удалось подготовить текстовый поиск.' if hosted else 'Не удалось подготовить локальную embedding-модель. Выполните python retrieval.py --prepare через Python проекта.'
+            raise AIError(message) from None
         update('Извлечение требований и опыта из документов')
         sources=[source for source in texts if source!='идентификаторы']
         with ThreadPoolExecutor(max_workers=2) as workers:
@@ -134,10 +136,10 @@ def analyze(payload, update=lambda s: None):
             info=requirement_job.result()
             if not info['requirements']: raise ValueError('Модель не выделила требований. Уточните Proposal.')
             try:
-                update('Гибридный поиск и извлечение опыта из документов')
+                update('Текстовый поиск и извлечение опыта из документов' if hosted else 'Гибридный поиск и извлечение опыта из документов')
                 retrieved=retriever.search_many(info['requirements'])
             except Exception:
-                raise AIError('Не удалось выполнить гибридный поиск: ошибка вычисления эмбеддингов. Проверьте локальную модель командой python retrieval.py --prepare через Python проекта.') from None
+                raise AIError('Не удалось выполнить текстовый поиск.' if hosted else 'Не удалось выполнить гибридный поиск: ошибка вычисления эмбеддингов. Проверьте локальную модель командой python retrieval.py --prepare через Python проекта.') from None
             blocks={source:future.result() for source,future in document_jobs.items()}
         cv=blocks['CV']
         extra_blocks=[block for source,block in blocks.items() if source!='CV']
@@ -169,7 +171,7 @@ def analyze(payload, update=lambda s: None):
     report=f'> Режим: {mode}\n\n'+report
     if source_links:
         report+='\n\n## Ссылки из материалов\n\n'+'\n'.join(f"- {x['type']}: {x['url']} (источник: {', '.join(x['sources'])}; содержимое не загружалось)" for x in source_links)
-    return dict(duration_seconds=round(time.monotonic()-started,2),retrieval_method={'name':'multilingual embeddings + BM25 + RRF','embedding_model':EMBEDDING_MODEL,'top_k':6,'fragment_count':len(retriever.fragments)} if payload['mode']=='ai' else None,source_links=source_links,candidate=payload.get('candidate') or 'Кандидат',mode=payload['mode'],requirements=info,evidence=ev,matrix=matrix,risks=rs,profile=profile,report=report,usage=usage)
+    return dict(duration_seconds=round(time.monotonic()-started,2),retrieval_method={'name':'BM25' if hosted else 'multilingual embeddings + BM25 + RRF','embedding_model':None if hosted else EMBEDDING_MODEL,'top_k':6,'fragment_count':len(retriever.fragments)} if payload['mode']=='ai' else None,source_links=source_links,candidate=payload.get('candidate') or 'Кандидат',mode=payload['mode'],requirements=info,evidence=ev,matrix=matrix,risks=rs,profile=profile,report=report,usage=usage)
 
 @app.get('/')
 def index(): return FileResponse(ROOT/'static/index.html',headers={'Cache-Control':'no-cache'})

@@ -59,18 +59,43 @@ def terms(text):
     return re.findall(r'[^\W_]+(?:[-.][^\W_]+)*',text.casefold(),flags=re.UNICODE)
 
 
-class HybridRetriever:
-    def __init__(self,texts,encoder=None):
+class LexicalRetriever:
+    def __init__(self,texts):
         self.fragments=fragments(texts)
         if not self.fragments:raise ValueError('Нет фрагментов для поиска.')
-        self.encoder=encoder
-        if self.encoder is None:
-            with _model_lock:self.encoder=embedding_model()
-        self.vectors=self._encode([f['text'] for f in self.fragments],False)
         self.counts=[Counter(terms(f['text'])) for f in self.fragments]
         self.lengths=[sum(c.values()) for c in self.counts]
         self.average=sum(self.lengths)/len(self.lengths) or 1
         self.df=Counter(t for c in self.counts for t in c)
+
+    def lexical_scores(self,query):
+        n=len(self.fragments)
+        weights={term:math.log(1+(n-self.df[term]+.5)/(self.df[term]+.5))
+                 for term in set(terms(query)) if self.df[term]}
+        return [
+            sum(weight*counts[term]*2.5/(counts[term]+1.5*(.25+.75*length/self.average))
+                for term,weight in weights.items() if counts[term])
+            for counts,length in zip(self.counts,self.lengths)
+        ]
+
+    def search_many(self,requirements,top_k=6):
+        results={}
+        for req in requirements:
+            scores=self.lexical_scores(req['summary_en']+'\n'+req['quote'])
+            selected=sorted((i for i,score in enumerate(scores) if score>0),
+                            key=lambda i:(-scores[i],i))[:top_k]
+            results[req['id']]=[{**self.fragments[i],'semantic_score':None,
+                                 'bm25_score':round(scores[i],6),'fusion_score':None} for i in selected]
+        return results
+
+
+class HybridRetriever(LexicalRetriever):
+    def __init__(self,texts,encoder=None):
+        super().__init__(texts)
+        self.encoder=encoder
+        if self.encoder is None:
+            with _model_lock:self.encoder=embedding_model()
+        self.vectors=self._encode([f['text'] for f in self.fragments],False)
 
     def _encode(self,texts,query):
         # FastEmbed tokenizers and ONNX sessions are shared between jobs; serialize inference.
@@ -93,18 +118,10 @@ class HybridRetriever:
         for req,query,vector in zip(requirements,queries,vectors):
             if len(vector)!=len(self.vectors[0]):raise ValueError('Несовместимые embedding-векторы.')
             dense=[sum(a*b for a,b in zip(vector,v)) for v in self.vectors]
-            lexical=[];n=len(self.fragments)
-            for counts,length in zip(self.counts,self.lengths):
-                score=0
-                for term in set(terms(query)):
-                    freq=counts[term]
-                    if freq:
-                        idf=math.log(1+(n-self.df[term]+.5)/(self.df[term]+.5))
-                        score+=idf*freq*2.5/(freq+1.5*(.25+.75*length/self.average))
-                lexical.append(score)
+            lexical=self.lexical_scores(query)
             ranks={}
             for scores,positive in [(dense,False),(lexical,True)]:
-                order=sorted(range(n),key=lambda i:(-scores[i],i))
+                order=sorted(range(len(scores)),key=lambda i:(-scores[i],i))
                 if positive:order=[i for i in order if scores[i]>0]
                 for rank,i in enumerate(order[:max(top_k*2,12)],1):ranks[i]=ranks.get(i,0)+1/(60+rank)
             selected=sorted(ranks,key=lambda i:(-ranks[i],i))[:top_k]

@@ -407,3 +407,29 @@ def test_embedding_failure_is_explicit_and_does_not_call_provider(monkeypatch):
  with pytest.raises(app.AIError,match='embedding-модель') as caught:
   app.analyze({**PAYLOAD,'mode':'ai'})
  assert 'private-detail' not in str(caught.value)
+
+
+def test_hosted_ai_analysis_uses_bm25_without_loading_embeddings(monkeypatch):
+ monkeypatch.setenv('REVIEW_HOSTED','1')
+ def unexpected_embeddings(texts):
+  pytest.fail('Hosted analysis must not load embeddings')
+ monkeypatch.setattr(app,'HybridRetriever',unexpected_embeddings)
+ class Fake:
+  log=[]
+  def json(self,system,user,schema,name,**kwargs):
+   if name=='requirements':
+    return dict(requirements=[dict(summary_en='Python',type='метод',importance='ключевое',stated='прямо',quote='Python и PyTorch',section='Метод')],missing=[],self_claims=[])
+   if name=='evidence_CV':
+    return dict(evidence=[],claimed_metrics=[])
+   if name=='matching':
+    assert 'проект сегментации' in user
+    return dict(matches=[dict(req_id='R1',status='подтверждено',evidence_ids=[],rationale='Описан проект.',question='',supports=[dict(fragment_id='F1',quote='Python и PyTorch: проект сегментации медицинских изображений в 2024 году.',strength='проект',type='проект',summary_en='Python project')])])
+   if name=='risks_summary':
+    return dict(summary='Опыт подтверждён.',risks=[],questions=[])
+   raise AssertionError(name)
+ monkeypatch.setattr(app,'CheckedLLM',Fake)
+ result=app.analyze({**PAYLOAD,'mode':'ai'})
+ assert result['retrieval_method']['name']=='BM25'
+ assert result['retrieval_method']['embedding_model'] is None
+ assert result['matrix'][0]['status']=='подтверждено'
+ assert result['evidence'][0]['quote_verified']
