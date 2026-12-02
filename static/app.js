@@ -3,7 +3,17 @@ let result=null,jobId=null,busy=false,aiReady=false;
 let pendingPayload=null,resumeJob=false;
 async function boundedFetch(url,options={},timeout=15000){
  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeout);
- try{const response=await fetch(url,{...options,signal:controller.signal});const data=await response.json();return {response,data};}
+ try{
+  const response=await fetch(url,{...options,signal:controller.signal});
+  try{
+   return {response,data:await response.json()};
+  }catch(e){
+   if(!(e instanceof SyntaxError))throw e;
+   const detail=`Сервер вернул пустой или некорректный ответ (HTTP ${response.status}).`;
+   if(response.ok)throw Error(detail);
+   return {response,data:{detail}};
+  }
+ }
  catch(e){if(e.name==='AbortError')throw Error('Сервер не ответил вовремя. Проверьте соединение и повторите.');throw e;}
  finally{clearTimeout(timer);}
 }
@@ -90,6 +100,7 @@ async function runAnalysis(retry=false){
  }catch(e){
   $('progress-spinner').hidden=true;$('progress-title').textContent='Анализ не завершён';
   $('stage').hidden=true;
+  if(!failedStage&&resumeJob)failedStage=$('stage').textContent;
   $('progress-error').textContent=failedStage?`Этап «${failedStage}». ${e.message}`:e.message;
   $('progress-failure').hidden=false;
  }finally{busy=false;$('run').disabled=false;}
